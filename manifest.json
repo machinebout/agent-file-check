@@ -1,7 +1,7 @@
 {
   "id": "agent-file-check",
   "name": "Agent File Check",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.5.0",
   "description": "Check CLAUDE.md and AGENTS.md files for broken imports, quoted or backslash paths, and files that are too long.",
   "author": "Machine Bout",

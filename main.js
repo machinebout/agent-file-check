@@ -57,7 +57,11 @@ function scan(text, filePath, lineLimit) {
     while ((m = re.exec(line)) !== null) {
       const tok = m[2];
       if (/^["']/.test(tok)) {
-        found.push({ level: "warn", line: i + 1, text: "@" + tok + ": a path wrapped in quotes is not imported at all. Remove the quotes and escape spaces with a backslash." });
+        const start = m.index + m[1].length + 1;
+        const end = line.indexOf(tok.charAt(0), start + 1);
+        const shown = end > 0 ? line.slice(start, end + 1) : tok;
+        if (end > 0) re.lastIndex = end + 1;
+        found.push({ level: "warn", line: i + 1, text: "@" + shown + ": a path wrapped in quotes is not imported at all. Remove the quotes and escape spaces with a backslash." });
         continue;
       }
       const bare = tok.replace(/[.,;:!?)\]]+$/, "");
