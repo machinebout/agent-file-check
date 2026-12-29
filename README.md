@@ -1,0 +1,52 @@
+# Agent File Check
+
+Check the CLAUDE.md, CLAUDE.local.md and AGENTS.md files in your vault before your coding agent reads them.
+
+If you run Claude Code (or another coding agent) inside your vault, these files decide what the agent knows. A broken import fails silently: the agent simply never sees that file. This plugin finds those problems and takes you to the exact line.
+
+## What it checks
+
+| Finding | Why it matters |
+| --- | --- |
+| `@path` import that points to a file that does not exist | Nothing is imported. Relative paths start from the folder of the file that holds the import, not from the vault root. |
+| Import path wrapped in quotes, like `@"Design Docs/a.md"` | A quoted path is not imported at all. Escape spaces with a backslash instead. |
+| Import path with backslashes, like `@docs\style.md` | On Windows, a path with backslashes between folders is not loaded. Use forward slashes. |
+| CLAUDE.md longer than 200 lines (adjustable) | The Claude Code docs advise under 200 lines per CLAUDE.md. Longer files use more context and are followed less reliably. |
+| AGENTS.md with no CLAUDE.md next to it | Claude Code reads CLAUDE.md, not AGENTS.md. Add a CLAUDE.md containing `@AGENTS.md` to share the same instructions. |
+
+Imports inside code spans and fenced code blocks are skipped, as the agent skips them too. Tokens that are not file paths (such as `@team` or `@tanstack/react-query`) are ignored. Imports that point outside the vault (`~/...`, absolute paths) are not checked, because the plugin only reads inside your vault.
+
+The rules follow the official Claude Code memory documentation: https://code.claude.com/docs/en/memory
+
+## How to use
+
+- Click the check icon in the left ribbon, or run **Agent File Check: Check all agent instruction files** from the command palette. A window lists every agent file in the vault with its findings. Click a line number to jump there.
+- Open any CLAUDE.md or AGENTS.md and the status bar shows how many findings it has. It updates as you type. Click it to see the details.
+- **Check current file** runs the check on the open file only.
+- Files in hidden folders (such as `.claude/CLAUDE.md`) are checked too.
+
+## Settings
+
+- **Line limit for CLAUDE.md**: default 200.
+- **Status bar**: turn the status bar count on or off.
+
+## Privacy
+
+The plugin works fully offline. It makes no network requests, collects nothing, needs no account and is free. It only reads files; it never changes your notes.
+
+## Install
+
+From Obsidian: Settings, Community plugins, Browse, search for "Agent File Check".
+
+Manual: download `main.js`, `manifest.json` and `styles.css` from the latest release into `<vault>/.obsidian/plugins/agent-file-check/`, then enable the plugin.
+
+## Further reading
+
+- Free guide: [CLAUDE.md best practices](https://machinebout.github.io/claude-md-best-practices/)
+- Paid, optional, from the same author: [Claude Code Team Guardrails](https://machinebout.gumroad.com/l/claude-code-team-guardrails), ready made settings and hooks for teams. The plugin works fully without it.
+
+Independent project, not made or endorsed by Anthropic or Obsidian.
+
+## License
+
+MIT
