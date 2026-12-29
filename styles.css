@@ -1,0 +1,8 @@
+.afc-modal .afc-file { margin: 0.8em 0; }
+.afc-modal .afc-path { font-family: var(--font-monospace); font-weight: 600; }
+.afc-modal .afc-ok { color: var(--text-success); }
+.afc-modal .afc-row { display: flex; gap: 0.6em; align-items: baseline; margin: 0.3em 0 0.3em 0.8em; }
+.afc-modal .afc-tag { font-size: var(--font-ui-smaller); font-weight: 700; min-width: 3.2em; }
+.afc-modal .afc-warn .afc-tag { color: var(--text-warning); }
+.afc-modal .afc-info .afc-tag { color: var(--text-muted); }
+.afc-modal .afc-line { white-space: nowrap; cursor: pointer; }
