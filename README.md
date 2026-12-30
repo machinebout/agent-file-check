@@ -42,6 +42,7 @@ Manual: download `main.js`, `manifest.json` and `styles.css` from the latest rel
 
 ## Further reading
 
+- Free plugin from the same author: [Agent Config Check](https://community.obsidian.md/plugins/agent-config-check) checks `.mcp.json`, settings.json hooks and permission rules, subagents and skills.
 - Free guide: [CLAUDE.md best practices](https://machinebout.github.io/claude-md-best-practices/)
 - Paid, optional, from the same author: [Claude Code Team Guardrails](https://machinebout.gumroad.com/l/claude-code-team-guardrails), ready made settings and hooks for teams. The plugin works fully without it.
 
