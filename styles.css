@@ -6,3 +6,5 @@
 .afc-modal .afc-warn .afc-tag { color: var(--text-warning); }
 .afc-modal .afc-info .afc-tag { color: var(--text-muted); }
 .afc-modal .afc-line { white-space: nowrap; cursor: pointer; }
+.afc-pro-bar { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.afc-key { width: 100%; margin-bottom: 8px; }

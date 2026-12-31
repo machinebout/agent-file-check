@@ -34,9 +34,16 @@ The rules follow the official Claude Code memory documentation (https://code.cla
 - **Line limit for CLAUDE.md**: default 200.
 - **Status bar**: turn the status bar count on or off.
 
-## Privacy
+## Pro (optional, paid)
+All checks above are free and stay free. **Agent File Check Pro** (US$9, paid once, [get a key](https://machinebout.gumroad.com/l/agent-file-check-pro)) adds:
+- **Sync agent files from AGENTS.md**: keep one AGENTS.md as the source. For every folder with an AGENTS.md, Pro shows a preview, then creates or fixes CLAUDE.md and GEMINI.md so they import it (`@AGENTS.md`). Existing text is never removed; the import line is added at the top.
+- **Copy report as Markdown**: the findings as a checklist, ready for an issue, a pull request or a note.
+- A **Vault Kit** zip: an AGENTS.md written for Obsidian vaults, CLAUDE.md and GEMINI.md pointers, four Claude Code custom commands and a Cursor rule.
 
-The plugin works fully offline. It makes no network requests, collects nothing, needs no account and is free. It only reads files; it never changes your notes.
+Paste the key in Settings > Agent File Check > License key and press Verify.
+
+## Privacy and network use
+The checks run fully offline. The only network request is the license check with Gumroad's license API (api.gumroad.com), sent once when you press Verify, containing only the key. No telemetry, no account needed for the free checks. The checks only read files; only the Pro Sync command writes, and only after you press Apply in its preview.
 
 ## Install
 

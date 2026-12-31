@@ -9,7 +9,105 @@ const obsidian = require("obsidian");
 // GEMINI.md (Gemini CLI) uses the same "@path" imports, relative to the file. Cursor: .cursorrules is legacy;
 // .cursor/rules/*.mdc rules load by alwaysApply, globs or description, otherwise only when @-mentioned (Manual).
 const NAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md"];
-const DEFAULTS = { lineLimit: 200, statusBar: true };
+const DEFAULTS = { lineLimit: 200, statusBar: true, licenseKey: "", pro: false };
+
+// ---- Agent File Check Pro (optional, paid once): Sync agent files + Copy report as Markdown ----
+const AFC_PRO_PRODUCT_ID = "dWjDMCG9GG-iupbyE462xw==";
+const AFC_PRO_URL = "https://machinebout.gumroad.com/l/agent-file-check-pro";
+const IMPORT_RE = /^[ \t]*@(\.\/)?AGENTS\.md[ \t]*$/m;
+
+// What Sync does to one CLAUDE.md or GEMINI.md next to an AGENTS.md. text = null when the file is missing.
+function syncAction(text) {
+  if (text === null || text === undefined) return { action: "create", text: "@AGENTS.md\n" };
+  if (IMPORT_RE.test(text)) return { action: "ok", text: text };
+  if (!text.trim()) return { action: "fill", text: "@AGENTS.md\n" };
+  return { action: "prepend", text: "@AGENTS.md\n\n" + text };
+}
+
+function reportMarkdown(results) {
+  const total = results.reduce((n, r) => n + r.items.length, 0);
+  const out = ["## Agent file check", "", results.length + (results.length === 1 ? " file checked, " : " files checked, ") + total + (total === 1 ? " finding." : " findings."), ""];
+  for (const r of results) {
+    if (!r.items.length) { out.push("- [x] `" + r.path + "`: no issues"); continue; }
+    for (const it of r.items) out.push("- [ ] `" + r.path + "` line " + it.line + " (" + (it.level === "warn" ? "WARN" : "INFO") + "): " + it.text);
+  }
+  return out.join("\n") + "\n";
+}
+
+async function verifyAfcLicense(key) {
+  const k = String(key || "").trim();
+  if (!k) return { ok: false, msg: "Paste the license key from your receipt first." };
+  try {
+    const r = await obsidian.requestUrl({
+      url: "https://api.gumroad.com/v2/licenses/verify",
+      method: "POST",
+      contentType: "application/x-www-form-urlencoded",
+      body: "product_id=" + encodeURIComponent(AFC_PRO_PRODUCT_ID) + "&license_key=" + encodeURIComponent(k) + "&increment_uses_count=false",
+      throw: false
+    });
+    let j = null;
+    try { j = r.json; } catch (e) { j = null; }
+    const p = j && j.purchase;
+    if (j && j.success && p && !p.refunded && !p.chargebacked && !p.disputed) return { ok: true, msg: "Pro is on. Thank you!" };
+    return { ok: false, msg: "This key was not accepted. Check it against your receipt email." };
+  } catch (e) {
+    return { ok: false, msg: "Could not reach the license check. Are you online?" };
+  }
+}
+
+class ProModal extends obsidian.Modal {
+  constructor(app, plugin) { super(app); this.plugin = plugin; }
+  onOpen() {
+    const c = this.contentEl;
+    c.empty();
+    c.createEl("h3", { text: "Agent File Check Pro" });
+    c.createEl("p", { text: "Pro adds Sync agent files (one AGENTS.md as the source; CLAUDE.md and GEMINI.md are created or fixed to import it, with a preview first) and Copy report as Markdown, plus a Vault Kit of ready agent files for Obsidian vaults. The checks stay free." });
+    const a = c.createEl("a", { text: "Get a license key (paid once, US$9)", href: AFC_PRO_URL });
+    a.setAttr("target", "_blank");
+    c.createEl("p", { text: "Already have a key? Paste it here. It is checked once with Gumroad's license service; nothing else is sent." });
+    const inp = c.createEl("input", { type: "text", placeholder: "License key" });
+    inp.addClass("afc-key");
+    const msg = c.createDiv();
+    const b = c.createEl("button", { text: "Verify", cls: "mod-cta" });
+    b.addEventListener("click", async () => {
+      msg.setText("Checking...");
+      const r = await this.plugin.setLicense(inp.value);
+      msg.setText(r.msg);
+      if (r.ok) window.setTimeout(() => this.close(), 900);
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class SyncModal extends obsidian.Modal {
+  constructor(app, plugin, plan) { super(app); this.plugin = plugin; this.plan = plan; }
+  onOpen() {
+    const c = this.contentEl;
+    c.empty();
+    c.addClass("afc-modal");
+    c.createEl("h2", { text: "Sync agent files" });
+    const todo = this.plan.filter((x) => x.action !== "ok");
+    if (!this.plan.length) {
+      c.createEl("p", { text: "No AGENTS.md found in this vault. Create one AGENTS.md with your instructions, then run Sync again." });
+      return;
+    }
+    c.createEl("p", { text: todo.length ? todo.length + (todo.length === 1 ? " change" : " changes") + " planned. Existing text is never removed." : "Everything is in sync: every CLAUDE.md and GEMINI.md next to an AGENTS.md imports it." });
+    const words = { create: "CREATE (contains @AGENTS.md)", fill: "FILL empty file with @AGENTS.md", prepend: "ADD @AGENTS.md as the first line", ok: "ok, already imports AGENTS.md" };
+    for (const x of this.plan) {
+      const row = c.createDiv({ cls: "afc-row " + (x.action === "ok" ? "afc-info" : "afc-warn") });
+      row.createSpan({ cls: "afc-path", text: x.path });
+      row.createSpan({ cls: "afc-text", text: "  " + words[x.action] });
+    }
+    if (!todo.length) return;
+    const b = c.createEl("button", { text: "Apply " + todo.length + (todo.length === 1 ? " change" : " changes"), cls: "mod-cta" });
+    b.addEventListener("click", async () => {
+      const n = await this.plugin.applySync(todo);
+      new obsidian.Notice("Sync done: " + n + (n === 1 ? " file" : " files") + " written.");
+      this.close();
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
 
 function isCursorRule(p) {
   return /(^|\/)\.cursor\/rules\/.+\.mdc$/.test(p);
@@ -124,6 +222,8 @@ class AgentFileCheck extends obsidian.Plugin {
         return true;
       }
     });
+    this.addCommand({ id: "sync-agent-files", name: "Sync agent files from AGENTS.md (Pro)", callback: () => this.sync() });
+    this.addCommand({ id: "copy-report", name: "Copy report as Markdown (Pro)", callback: () => this.copyReport() });
     this.addSettingTab(new SettingTab(this.app, this));
     this.status = this.addStatusBarItem();
     this.status.addClass("afc-status");
@@ -234,6 +334,53 @@ class AgentFileCheck extends obsidian.Plugin {
     new ResultModal(this.app, this, r).open();
   }
 
+  async setLicense(key) {
+    const r = await verifyAfcLicense(key);
+    this.settings.licenseKey = String(key || "").trim();
+    this.settings.pro = r.ok;
+    await this.saveData(this.settings);
+    return r;
+  }
+
+  async planSync() {
+    const adapter = this.app.vault.adapter;
+    const plan = [];
+    const sources = this.app.vault.getFiles().filter((f) => f.name === "AGENTS.md").map((f) => f.path).sort();
+    for (const src of sources) {
+      const pre = dirOf(src) ? dirOf(src) + "/" : "";
+      for (const name of ["CLAUDE.md", "GEMINI.md"]) {
+        const p = obsidian.normalizePath(pre + name);
+        const text = (await adapter.exists(p)) ? await adapter.read(p) : null;
+        const a = syncAction(text);
+        plan.push({ path: p, action: a.action, text: a.text });
+      }
+    }
+    return plan;
+  }
+
+  async applySync(todo) {
+    let n = 0;
+    for (const x of todo) {
+      const f = this.app.vault.getAbstractFileByPath(x.path);
+      if (f instanceof obsidian.TFile) await this.app.vault.modify(f, x.text);
+      else await this.app.vault.create(x.path, x.text);
+      n++;
+    }
+    return n;
+  }
+
+  async sync() {
+    if (!this.settings.pro) { new ProModal(this.app, this).open(); return; }
+    new SyncModal(this.app, this, await this.planSync()).open();
+  }
+
+  async copyReport(results) {
+    if (!this.settings.pro) { new ProModal(this.app, this).open(); return; }
+    const r = results || (await this.checkFiles(await this.listTargets()));
+    await navigator.clipboard.writeText(reportMarkdown(r));
+    new obsidian.Notice("Report copied as Markdown.");
+  }
+
   async saveSettings() {
     await this.saveData(this.settings);
     this.updateStatus();
@@ -266,6 +413,10 @@ class ResultModal extends obsidian.Modal {
         row.createSpan({ cls: "afc-text", text: it.text });
       }
     }
+    const bar = el.createDiv({ cls: "afc-pro-bar" });
+    const tag = this.plugin.settings.pro ? "" : " (Pro)";
+    bar.createEl("button", { text: "Copy report as Markdown" + tag }).addEventListener("click", () => this.plugin.copyReport(this.results));
+    bar.createEl("button", { text: "Sync agent files" + tag }).addEventListener("click", () => { this.close(); this.plugin.sync(); });
   }
 
   async openAt(path, line) {
@@ -309,8 +460,22 @@ class SettingTab extends obsidian.PluginSettingTab {
         this.plugin.settings.statusBar = v;
         await this.plugin.saveSettings();
       }));
+    el.createEl("h3", { text: "Agent File Check Pro (optional, paid once)" });
+    el.createEl("p", { text: "All checks are free. Pro adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
+    const st = new obsidian.Setting(el).setName("License key").setDesc(this.plugin.settings.pro ? "Pro is on." : "Not verified yet.");
+    let val = this.plugin.settings.licenseKey || "";
+    st.addText((t) => t.setPlaceholder("License key").setValue(val).onChange((v) => { val = v; }));
+    st.addButton((b) => b.setButtonText("Verify").setCta().onClick(async () => {
+      const r = await this.plugin.setLicense(val);
+      new obsidian.Notice(r.msg);
+      this.display();
+    }));
+    if (!this.plugin.settings.pro) {
+      const p = el.createEl("p");
+      p.createEl("a", { text: "Get a license key (US$9)", href: AFC_PRO_URL });
+    }
   }
 }
 
 module.exports = AgentFileCheck;
-module.exports._test = { scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor };
+module.exports._test = { scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };
