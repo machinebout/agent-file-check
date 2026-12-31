@@ -62,3 +62,7 @@ Independent project, not made or endorsed by Anthropic, Google, Anysphere (Curso
 ## License
 
 MIT
+
+## Support
+
+This plugin is free and stays free. If it saves you time, you can leave a tip of any amount here: https://machinebout.gumroad.com/l/support-obsidian-plugins . A tip unlocks nothing; it helps pay for fixes and new features.
