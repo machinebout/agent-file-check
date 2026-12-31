@@ -6,8 +6,37 @@
 // the docs advise under 200 lines per CLAUDE.md; Claude Code reads CLAUDE.md, not AGENTS.md.
 const obsidian = require("obsidian");
 
-const NAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"];
+// GEMINI.md (Gemini CLI) uses the same "@path" imports, relative to the file. Cursor: .cursorrules is legacy;
+// .cursor/rules/*.mdc rules load by alwaysApply, globs or description, otherwise only when @-mentioned (Manual).
+const NAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md"];
 const DEFAULTS = { lineLimit: 200, statusBar: true };
+
+function isCursorRule(p) {
+  return /(^|\/)\.cursor\/rules\/.+\.mdc$/.test(p);
+}
+
+function checkCursor(text, p) {
+  if (baseOf(p) === ".cursorrules") {
+    return [{ level: "info", line: 1, text: "Cursor's docs mark .cursorrules as legacy. Move these rules into .cursor/rules/*.mdc files (Project Rules) or an AGENTS.md file." }];
+  }
+  const lines = String(text).split(/\r?\n/);
+  const manual = "This is a Manual rule: Cursor only uses it when you mention it with @ in chat. To load it automatically, set alwaysApply: true, add globs, or add a description so the agent can pick it.";
+  if (!lines.length || lines[0].trim() !== "---") return [{ level: "info", line: 1, text: "No frontmatter. " + manual }];
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) if (lines[i].trim() === "---") { end = i; break; }
+  if (end < 0) return [{ level: "warn", line: 1, text: "The frontmatter is never closed with a --- line, so Cursor cannot read description, globs or alwaysApply." }];
+  const fm = {};
+  let last = null;
+  for (let i = 1; i < end; i++) {
+    const m = /^([A-Za-z]+)\s*:\s*(.*)$/.exec(lines[i]);
+    if (m) { last = m[1]; fm[last] = m[2].trim(); }
+    else if (last && /^\s+-\s*\S/.test(lines[i])) fm[last] = (fm[last] || "") + " list";
+  }
+  const strip = (v) => String(v || "").replace(/^[\s"'\[]+|[\s"'\]]+$/g, "");
+  const always = /^true$/i.test(strip(fm.alwaysApply));
+  if (!always && !strip(fm.globs) && !strip(fm.description)) return [{ level: "info", line: 2, text: manual }];
+  return [];
+}
 
 function looksLikeFile(t) {
   if (/^(\.{1,2}\/|~\/|\/|[A-Za-z]:[\\/])/.test(t)) return true;
@@ -132,10 +161,27 @@ class AgentFileCheck extends obsidian.Plugin {
     const adapter = this.app.vault.adapter;
     const dirs = [""].concat(this.app.vault.getAllLoadedFiles().filter((f) => f instanceof obsidian.TFolder && !f.isRoot()).map((f) => f.path));
     for (const d of dirs) {
-      const p = obsidian.normalizePath((d ? d + "/" : "") + ".claude/CLAUDE.md");
-      if (paths.indexOf(p) < 0 && (await adapter.exists(p))) paths.push(p);
+      const pre = d ? d + "/" : "";
+      for (const name of [".claude/CLAUDE.md", ".cursorrules"]) {
+        const p = obsidian.normalizePath(pre + name);
+        if (paths.indexOf(p) < 0 && (await adapter.exists(p))) paths.push(p);
+      }
+      await this.listRules(obsidian.normalizePath(pre + ".cursor/rules"), paths, 0);
     }
     return paths.sort();
+  }
+
+  // Dot folders are not indexed either, so walk .cursor/rules with the adapter.
+  async listRules(dir, paths, depth) {
+    if (depth > 4) return;
+    try {
+      if (!(await this.app.vault.adapter.exists(dir))) return;
+      const l = await this.app.vault.adapter.list(dir);
+      for (const f of l.files) if (isCursorRule(f) && paths.indexOf(f) < 0) paths.push(f);
+      for (const sub of l.folders) await this.listRules(sub, paths, depth + 1);
+    } catch (e) {
+      // unreadable folder: skip
+    }
   }
 
   async checkFiles(paths) {
@@ -148,8 +194,14 @@ class AgentFileCheck extends obsidian.Plugin {
       } catch (e) {
         continue;
       }
+      if (baseOf(p) === ".cursorrules" || isCursorRule(p)) {
+        results.push({ path: p, items: checkCursor(text, p) });
+        continue;
+      }
+      const gemini = baseOf(p) === "GEMINI.md";
       const items = [];
       for (const it of scan(text, p, this.settings.lineLimit)) {
+        if (gemini && it.level === "warn") continue; // quote and backslash rules are Claude Code specific
         if (it.level !== "import") {
           items.push(it);
           continue;
@@ -175,7 +227,7 @@ class AgentFileCheck extends obsidian.Plugin {
   async checkAll() {
     const paths = await this.listTargets();
     if (!paths.length) {
-      new obsidian.Notice("No CLAUDE.md, CLAUDE.local.md or AGENTS.md files found in this vault.");
+      new obsidian.Notice("No CLAUDE.md, AGENTS.md, GEMINI.md or Cursor rules files found in this vault.");
       return;
     }
     const r = await this.checkFiles(paths);
@@ -261,4 +313,4 @@ class SettingTab extends obsidian.PluginSettingTab {
 }
 
 module.exports = AgentFileCheck;
-module.exports._test = { scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile };
+module.exports._test = { scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor };

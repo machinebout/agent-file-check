@@ -1,8 +1,8 @@
 # Agent File Check
 
-Check the CLAUDE.md, CLAUDE.local.md and AGENTS.md files in your vault before your coding agent reads them.
+Check the CLAUDE.md, CLAUDE.local.md, AGENTS.md, GEMINI.md and Cursor rules files in your vault before your coding agent reads them.
 
-If you run Claude Code (or another coding agent) inside your vault, these files decide what the agent knows. A broken import fails silently: the agent simply never sees that file. This plugin finds those problems and takes you to the exact line.
+If you run Claude Code, Gemini CLI, Cursor (or another coding agent) inside your vault, these files decide what the agent knows. A broken import fails silently: the agent simply never sees that file. This plugin finds those problems and takes you to the exact line.
 
 ## What it checks
 
@@ -13,17 +13,21 @@ If you run Claude Code (or another coding agent) inside your vault, these files 
 | Import path with backslashes, like `@docs\style.md` | On Windows, a path with backslashes between folders is not loaded. Use forward slashes. |
 | CLAUDE.md longer than 200 lines (adjustable) | The Claude Code docs advise under 200 lines per CLAUDE.md. Longer files use more context and are followed less reliably. |
 | AGENTS.md with no CLAUDE.md next to it | Claude Code reads CLAUDE.md, not AGENTS.md. Add a CLAUDE.md containing `@AGENTS.md` to share the same instructions. |
+| GEMINI.md `@path` import that points to a file that does not exist | Gemini CLI imports files the same way, relative to the file. A missing file is simply not loaded. |
+| `.cursorrules` file | Cursor's docs mark it as legacy. Move the rules into `.cursor/rules/*.mdc` (Project Rules) or AGENTS.md. |
+| `.cursor/rules/*.mdc` rule with no `alwaysApply: true`, no `globs` and no `description` | That is a Manual rule: Cursor only uses it when you mention it with @ in chat. If you meant it to load by itself, set one of the three. |
+| `.mdc` frontmatter without a closing `---` line | Cursor cannot read the rule's settings. |
 
 Imports inside code spans and fenced code blocks are skipped, as the agent skips them too. Tokens that are not file paths (such as `@team` or `@tanstack/react-query`) are ignored. Imports that point outside the vault (`~/...`, absolute paths) are not checked, because the plugin only reads inside your vault.
 
-The rules follow the official Claude Code memory documentation: https://code.claude.com/docs/en/memory
+The rules follow the official Claude Code memory documentation (https://code.claude.com/docs/en/memory), the Gemini CLI memory import docs and the Cursor rules docs (https://docs.cursor.com/context/rules).
 
 ## How to use
 
 - Click the check icon in the left ribbon, or run **Agent File Check: Check all agent instruction files** from the command palette. A window lists every agent file in the vault with its findings. Click a line number to jump there.
 - Open any CLAUDE.md or AGENTS.md and the status bar shows how many findings it has. It updates as you type. Click it to see the details.
 - **Check current file** runs the check on the open file only.
-- Files in hidden folders (such as `.claude/CLAUDE.md`) are checked too.
+- Files in hidden folders (such as `.claude/CLAUDE.md`, `.cursorrules` and `.cursor/rules/`, also nested) are checked too.
 
 ## Settings
 
@@ -46,7 +50,7 @@ Manual: download `main.js`, `manifest.json` and `styles.css` from the latest rel
 - Free guide: [CLAUDE.md best practices](https://machinebout.github.io/claude-md-best-practices/)
 - Paid, optional, from the same author: [Claude Code Team Guardrails](https://machinebout.gumroad.com/l/claude-code-team-guardrails), ready made settings and hooks for teams. The plugin works fully without it.
 
-Independent project, not made or endorsed by Anthropic or Obsidian.
+Independent project, not made or endorsed by Anthropic, Google, Anysphere (Cursor) or Obsidian.
 
 ## License
 
