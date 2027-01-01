@@ -9,7 +9,7 @@ const obsidian = require("obsidian");
 // GEMINI.md (Gemini CLI) uses the same "@path" imports, relative to the file. Cursor: .cursorrules is legacy;
 // .cursor/rules/*.mdc rules load by alwaysApply, globs or description, otherwise only when @-mentioned (Manual).
 const NAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md"];
-const DEFAULTS = { lineLimit: 200, statusBar: true, licenseKey: "", pro: false };
+const DEFAULTS = { lineLimit: 200, statusBar: true, watchRenames: true, licenseKey: "", pro: false };
 
 // ---- Agent File Check Pro (optional, paid once): Sync agent files + Copy report as Markdown ----
 const AFC_PRO_PRODUCT_ID = "dWjDMCG9GG-iupbyE462xw==";
@@ -61,7 +61,7 @@ class ProModal extends obsidian.Modal {
     const c = this.contentEl;
     c.empty();
     c.createEl("h3", { text: "Agent File Check Pro" });
-    c.createEl("p", { text: "Pro adds Sync agent files (one AGENTS.md as the source; CLAUDE.md and GEMINI.md are created or fixed to import it, with a preview first) and Copy report as Markdown, plus a Vault Kit of ready agent files for Obsidian vaults. The checks stay free." });
+    c.createEl("p", { text: "Pro updates @imports for you when you rename or move files or folders, and adds Sync agent files (one AGENTS.md as the source; CLAUDE.md and GEMINI.md are created or fixed to import it, with a preview first) and Copy report as Markdown, plus a Vault Kit of ready agent files for Obsidian vaults. The checks stay free." });
     const a = c.createEl("a", { text: "Get a license key (paid once, US$9)", href: AFC_PRO_URL });
     a.setAttr("target", "_blank");
     c.createEl("p", { text: "Already have a key? Paste it here. It is checked once with Gumroad's license service; nothing else is sent." });
@@ -166,6 +166,69 @@ function resolveInVault(tok, filePath) {
   return out.join("/");
 }
 
+// ---- Rename support: Obsidian's link updater only knows wikilinks and Markdown links, so @imports keep old paths ----
+// pairs = [{ oldPath, newPath }] from vault rename events (a folder rename may also send one event per child).
+function mapPath(p, pairs, from, to) {
+  let best = null;
+  for (const x of pairs) {
+    const o = x[from];
+    if ((p === o || p.indexOf(o + "/") === 0) && (!best || o.length > best[from].length)) best = x;
+  }
+  return best ? best[to] + p.slice(best[from].length) : p;
+}
+
+function relPath(fromDir, to) {
+  const a = fromDir ? fromDir.split("/") : [];
+  const b = to.split("/");
+  let i = 0;
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+  return "../".repeat(a.length - i) + b.slice(i).join("/");
+}
+
+// Returns the import lines of one agent file that a rename would change. curPath = where the file is now.
+// exists(newTarget) decides whether a change is safe (imports that were already broken are left alone).
+function planImportRewrites(text, curPath, pairs, exists) {
+  const oldPath = mapPath(curPath, pairs, "newPath", "oldPath");
+  const lines = String(text).split(/(\r?\n)/);
+  const changes = [];
+  let fence = null;
+  for (let li = 0; li < lines.length; li += 2) {
+    const raw = lines[li];
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(raw);
+    if (f) {
+      if (!fence) fence = f[1].charAt(0);
+      else if (f[1].charAt(0) === fence) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const masked = raw.replace(/(`+)[^`]*?\1/g, (m) => " ".repeat(m.length));
+    const re = /(^|\s)@((?:\\ |[^\s])+)/g;
+    const edits = [];
+    let m;
+    while ((m = re.exec(masked)) !== null) {
+      const tok = m[2];
+      if (/^["']/.test(tok)) continue;
+      const bare = tok.replace(/[.,;:!?)\]]+$/, "");
+      if (!looksLikeFile(bare) || /\\(?! )/.test(bare)) continue;
+      const oldTarget = resolveInVault(bare, oldPath);
+      if (oldTarget === null) continue;
+      const newTarget = mapPath(oldTarget, pairs, "oldPath", "newPath");
+      let rel = relPath(dirOf(curPath), newTarget);
+      if (/^\.\//.test(bare) && !/^\.\.\//.test(rel)) rel = "./" + rel;
+      rel = rel.replace(/ /g, "\\ ");
+      if (rel === bare || resolveInVault(bare, curPath) === newTarget) continue;
+      if (!exists(newTarget)) continue;
+      edits.push({ at: m.index + m[1].length + 1, len: bare.length, from: bare, to: rel });
+    }
+    if (!edits.length) continue;
+    let out = raw;
+    for (let k = edits.length - 1; k >= 0; k--) out = out.slice(0, edits[k].at) + edits[k].to + out.slice(edits[k].at + edits[k].len);
+    lines[li] = out;
+    for (const e of edits) changes.push({ line: li / 2 + 1, from: "@" + e.from, to: "@" + e.to });
+  }
+  return { text: lines.join(""), changes: changes };
+}
+
 function scan(text, filePath, lineLimit) {
   const found = [];
   const lines = String(text).split(/\r?\n/);
@@ -233,7 +296,50 @@ class AgentFileCheck extends obsidian.Plugin {
       const a = this.app.workspace.getActiveFile();
       if (a && f.path === a.path) this.scheduleStatus();
     }));
-    this.app.workspace.onLayoutReady(() => this.updateStatus());
+    this.app.workspace.onLayoutReady(() => {
+      this.updateStatus();
+      this.renames = [];
+      this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+        if (!this.settings.watchRenames || !oldPath || oldPath === file.path) return;
+        this.renames.push({ oldPath: oldPath, newPath: file.path });
+        if (this.renameTimer) window.clearTimeout(this.renameTimer);
+        this.renameTimer = window.setTimeout(() => this.handleRenames(), 600);
+      }));
+    });
+  }
+
+  // After files or folders move: find @imports that still point to the old place. Pro fixes them, free lists them.
+  async handleRenames() {
+    const pairs = this.renames.splice(0);
+    if (!pairs.length) return;
+    const adapter = this.app.vault.adapter;
+    const plans = [];
+    for (const p of await this.listTargets()) {
+      if (baseOf(p) === ".cursorrules" || isCursorRule(p)) continue;
+      let text;
+      try { text = await adapter.read(p); } catch (e) { continue; }
+      const wanted = [];
+      planImportRewrites(text, p, pairs, (t) => { wanted.push(t); return true; });
+      if (!wanted.length) continue;
+      const ok = new Set();
+      for (const t of wanted) if (await adapter.exists(t)) ok.add(t);
+      const plan = planImportRewrites(text, p, pairs, (t) => ok.has(t));
+      if (plan.changes.length) plans.push({ path: p, text: plan.text, changes: plan.changes });
+    }
+    if (!plans.length) return;
+    const n = plans.reduce((s, x) => s + x.changes.length, 0);
+    const files = plans.map((x) => x.path).join(", ");
+    if (!this.settings.pro) {
+      new obsidian.Notice("That move left " + n + (n === 1 ? " @import" : " @imports") + " pointing to the old path in " + files + ". Obsidian does not update @imports. Run Check all agent instruction files to see them (Agent File Check Pro can update them for you).", 12000);
+      return;
+    }
+    for (const x of plans) {
+      const f = this.app.vault.getAbstractFileByPath(x.path);
+      if (f instanceof obsidian.TFile) await this.app.vault.modify(f, x.text);
+      else await adapter.write(x.path, x.text);
+    }
+    new obsidian.Notice("Updated " + n + (n === 1 ? " @import" : " @imports") + " in " + files + ":\n" + plans.map((x) => x.changes.map((c) => c.from + " -> " + c.to).join("\n")).join("\n"), 12000);
+    this.updateStatus();
   }
 
   scheduleStatus() {
@@ -460,8 +566,15 @@ class SettingTab extends obsidian.PluginSettingTab {
         this.plugin.settings.statusBar = v;
         await this.plugin.saveSettings();
       }));
+    new obsidian.Setting(el)
+      .setName("Watch renames and moves")
+      .setDesc("Obsidian does not update @imports when you rename or move a file or folder. When a move leaves @imports pointing to the old path, show a notice (free) or update them for you (Pro).")
+      .addToggle((t) => t.setValue(this.plugin.settings.watchRenames).onChange(async (v) => {
+        this.plugin.settings.watchRenames = v;
+        await this.plugin.saveSettings();
+      }));
     el.createEl("h3", { text: "Agent File Check Pro (optional, paid once)" });
-    el.createEl("p", { text: "All checks are free. Pro adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
+    el.createEl("p", { text: "All checks are free. Pro updates @imports when you rename or move files, adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
     const st = new obsidian.Setting(el).setName("License key").setDesc(this.plugin.settings.pro ? "Pro is on." : "Not verified yet.");
     let val = this.plugin.settings.licenseKey || "";
     st.addText((t) => t.setPlaceholder("License key").setValue(val).onChange((v) => { val = v; }));
@@ -478,4 +591,4 @@ class SettingTab extends obsidian.PluginSettingTab {
 }
 
 module.exports = AgentFileCheck;
-module.exports._test = { scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };
+module.exports._test = { planImportRewrites: planImportRewrites, mapPath: mapPath, relPath: relPath, scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };
