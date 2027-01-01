@@ -1,7 +1,7 @@
 {
   "id": "agent-file-check",
   "name": "Agent File Check",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "minAppVersion": "1.5.0",
   "description": "Check CLAUDE.md, AGENTS.md, GEMINI.md and Cursor rules files for broken imports, quoted or backslash paths, long files and rules that never load by themselves.",
   "author": "Machine Bout",

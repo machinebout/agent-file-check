@@ -61,7 +61,7 @@ class ProModal extends obsidian.Modal {
     const c = this.contentEl;
     c.empty();
     c.createEl("h3", { text: "Agent File Check Pro" });
-    c.createEl("p", { text: "Pro updates @imports for you when you rename or move files or folders, and adds Sync agent files (one AGENTS.md as the source; CLAUDE.md and GEMINI.md are created or fixed to import it, with a preview first) and Copy report as Markdown, plus a Vault Kit of ready agent files for Obsidian vaults. The checks stay free." });
+    c.createEl("p", { text: "Pro updates @imports for you when you rename or move files or folders, fixes broken imports after moves outside Obsidian (preview first), and adds Sync agent files (one AGENTS.md as the source; CLAUDE.md and GEMINI.md are created or fixed to import it, with a preview first) and Copy report as Markdown, plus a Vault Kit of ready agent files for Obsidian vaults. The checks stay free." });
     const a = c.createEl("a", { text: "Get a license key (paid once, US$9)", href: AFC_PRO_URL });
     a.setAttr("target", "_blank");
     c.createEl("p", { text: "Already have a key? Paste it here. It is checked once with Gumroad's license service; nothing else is sent." });
@@ -109,8 +109,39 @@ class SyncModal extends obsidian.Modal {
   onClose() { this.contentEl.empty(); }
 }
 
-function isCursorRule(p) {
-  return /(^|\/)\.cursor\/rules\/.+\.mdc$/.test(p);
+class FixModal extends obsidian.Modal {
+  constructor(app, plugin, plans) { super(app); this.plugin = plugin; this.plans = plans; }
+  onOpen() {
+    const c = this.contentEl;
+    c.empty();
+    c.addClass("afc-modal");
+    c.createEl("h2", { text: "Fix broken imports" });
+    const n = this.plans.reduce((s, x) => s + x.changes.length, 0);
+    if (!n) {
+      c.createEl("p", { text: "Nothing to fix: no broken @import has a file with the same name elsewhere in the vault. Run Check all agent instruction files to see what is left." });
+      return;
+    }
+    c.createEl("p", { text: n + (n === 1 ? " import" : " imports") + " point to a file that is gone, and a file with the same name exists elsewhere in the vault. Check each new path, then apply. Only the import paths change; imports with no clear match are left alone." });
+    for (const x of this.plans) {
+      const box = c.createDiv({ cls: "afc-file" });
+      box.createEl("div", { cls: "afc-path", text: x.path });
+      for (const ch of x.changes) {
+        const row = box.createDiv({ cls: "afc-row afc-warn" });
+        row.createSpan({ cls: "afc-line", text: "line " + ch.line });
+        row.createSpan({ cls: "afc-text", text: ch.from + "  ->  " + ch.to });
+      }
+    }
+    const b = c.createEl("button", { text: "Apply " + n + (n === 1 ? " change" : " changes"), cls: "mod-cta" });
+    b.addEventListener("click", async () => {
+      await this.plugin.writePlans(this.plans);
+      new obsidian.Notice("Fixed " + n + (n === 1 ? " import." : " imports."));
+      this.close();
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+function isCursorRule(p) {  return /(^|\/)\.cursor\/rules\/.+\.mdc$/.test(p);
 }
 
 function checkCursor(text, p) {
@@ -189,6 +220,31 @@ function relPath(fromDir, to) {
 // exists(newTarget) decides whether a change is safe (imports that were already broken are left alone).
 function planImportRewrites(text, curPath, pairs, exists) {
   const oldPath = mapPath(curPath, pairs, "newPath", "oldPath");
+  return rewriteImports(text, curPath, oldPath, (oldTarget) => {
+    const t = mapPath(oldTarget, pairs, "oldPath", "newPath");
+    return exists(t) ? t : null;
+  });
+}
+
+// Broken imports after a move outside Obsidian (git mv, terminal): find the file by name elsewhere in the vault.
+// files = all vault file paths. Picks the only file with that name, or the one sharing the longest end of the path.
+function bestMatch(target, files) {
+  const base = baseOf(target);
+  const cands = files.filter((f) => baseOf(f) === base);
+  if (cands.length <= 1) return cands.length ? cands[0] : null;
+  const want = target.split("/").reverse();
+  const score = (f) => { const p = f.split("/").reverse(); let i = 0; while (i < p.length && i < want.length && p[i] === want[i]) i++; return i; };
+  const s = cands.map(score);
+  const top = Math.max.apply(null, s);
+  return s.filter((x) => x === top).length === 1 ? cands[s.indexOf(top)] : null;
+}
+
+function planFixes(text, filePath, files, exists) {
+  return rewriteImports(text, filePath, filePath, (t) => (exists(t) ? null : bestMatch(t, files)));
+}
+
+// Core: rewrite @imports of one file. targetFor(oldTarget) returns the new vault path, or null to leave it.
+function rewriteImports(text, curPath, oldPath, targetFor) {
   const lines = String(text).split(/(\r?\n)/);
   const changes = [];
   let fence = null;
@@ -212,12 +268,12 @@ function planImportRewrites(text, curPath, pairs, exists) {
       if (!looksLikeFile(bare) || /\\(?! )/.test(bare)) continue;
       const oldTarget = resolveInVault(bare, oldPath);
       if (oldTarget === null) continue;
-      const newTarget = mapPath(oldTarget, pairs, "oldPath", "newPath");
+      const newTarget = targetFor(oldTarget);
+      if (!newTarget) continue;
       let rel = relPath(dirOf(curPath), newTarget);
       if (/^\.\//.test(bare) && !/^\.\.\//.test(rel)) rel = "./" + rel;
       rel = rel.replace(/ /g, "\\ ");
       if (rel === bare || resolveInVault(bare, curPath) === newTarget) continue;
-      if (!exists(newTarget)) continue;
       edits.push({ at: m.index + m[1].length + 1, len: bare.length, from: bare, to: rel });
     }
     if (!edits.length) continue;
@@ -287,6 +343,7 @@ class AgentFileCheck extends obsidian.Plugin {
     });
     this.addCommand({ id: "sync-agent-files", name: "Sync agent files from AGENTS.md (Pro)", callback: () => this.sync() });
     this.addCommand({ id: "copy-report", name: "Copy report as Markdown (Pro)", callback: () => this.copyReport() });
+    this.addCommand({ id: "fix-imports", name: "Fix broken imports (Pro)", callback: () => this.fixImports() });
     this.addSettingTab(new SettingTab(this.app, this));
     this.status = this.addStatusBarItem();
     this.status.addClass("afc-status");
@@ -480,8 +537,41 @@ class AgentFileCheck extends obsidian.Plugin {
     new SyncModal(this.app, this, await this.planSync()).open();
   }
 
-  async copyReport(results) {
+  async planFixAll() {
+    const adapter = this.app.vault.adapter;
+    const files = this.app.vault.getFiles().map((f) => f.path);
+    const known = new Set(files);
+    const plans = [];
+    for (const p of await this.listTargets()) {
+      if (baseOf(p) === ".cursorrules" || isCursorRule(p)) continue;
+      let text;
+      try { text = await adapter.read(p); } catch (e) { continue; }
+      const missing = [];
+      rewriteImports(text, p, p, (t) => { if (!known.has(t)) missing.push(t); return null; });
+      if (!missing.length) continue;
+      const gone = new Set();
+      for (const t of missing) if (!(await adapter.exists(t))) gone.add(t);
+      const plan = planFixes(text, p, files, (t) => !gone.has(t));
+      if (plan.changes.length) plans.push({ path: p, text: plan.text, changes: plan.changes });
+    }
+    return plans;
+  }
+
+  async writePlans(plans) {
+    for (const x of plans) {
+      const f = this.app.vault.getAbstractFileByPath(x.path);
+      if (f instanceof obsidian.TFile) await this.app.vault.modify(f, x.text);
+      else await this.app.vault.adapter.write(x.path, x.text);
+    }
+    this.updateStatus();
+  }
+
+  async fixImports() {
     if (!this.settings.pro) { new ProModal(this.app, this).open(); return; }
+    new FixModal(this.app, this, await this.planFixAll()).open();
+  }
+
+  async copyReport(results) {    if (!this.settings.pro) { new ProModal(this.app, this).open(); return; }
     const r = results || (await this.checkFiles(await this.listTargets()));
     await navigator.clipboard.writeText(reportMarkdown(r));
     new obsidian.Notice("Report copied as Markdown.");
@@ -522,6 +612,7 @@ class ResultModal extends obsidian.Modal {
     const bar = el.createDiv({ cls: "afc-pro-bar" });
     const tag = this.plugin.settings.pro ? "" : " (Pro)";
     bar.createEl("button", { text: "Copy report as Markdown" + tag }).addEventListener("click", () => this.plugin.copyReport(this.results));
+    bar.createEl("button", { text: "Fix broken imports" + tag }).addEventListener("click", () => { this.close(); this.plugin.fixImports(); });
     bar.createEl("button", { text: "Sync agent files" + tag }).addEventListener("click", () => { this.close(); this.plugin.sync(); });
   }
 
@@ -574,7 +665,7 @@ class SettingTab extends obsidian.PluginSettingTab {
         await this.plugin.saveSettings();
       }));
     el.createEl("h3", { text: "Agent File Check Pro (optional, paid once)" });
-    el.createEl("p", { text: "All checks are free. Pro updates @imports when you rename or move files, adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
+    el.createEl("p", { text: "All checks are free. Pro updates @imports when you rename or move files, fixes broken imports, adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
     const st = new obsidian.Setting(el).setName("License key").setDesc(this.plugin.settings.pro ? "Pro is on." : "Not verified yet.");
     let val = this.plugin.settings.licenseKey || "";
     st.addText((t) => t.setPlaceholder("License key").setValue(val).onChange((v) => { val = v; }));
@@ -591,4 +682,4 @@ class SettingTab extends obsidian.PluginSettingTab {
 }
 
 module.exports = AgentFileCheck;
-module.exports._test = { planImportRewrites: planImportRewrites, mapPath: mapPath, relPath: relPath, scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };
+module.exports._test = { planFixes: planFixes, bestMatch: bestMatch, planImportRewrites: planImportRewrites, mapPath: mapPath, relPath: relPath, scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };
