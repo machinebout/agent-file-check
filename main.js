@@ -9,7 +9,8 @@ const obsidian = require("obsidian");
 // GEMINI.md (Gemini CLI) uses the same "@path" imports, relative to the file. Cursor: .cursorrules is legacy;
 // .cursor/rules/*.mdc rules load by alwaysApply, globs or description, otherwise only when @-mentioned (Manual).
 const NAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md"];
-const DEFAULTS = { lineLimit: 200, statusBar: true, watchRenames: true, licenseKey: "", pro: false };
+const DEFAULTS = { lineLimit: 200, statusBar: true, watchRenames: true, licenseKey: "", pro: false, freeFixesUsed: 0 };
+const AFC_FREE_FIXES = 3;
 
 // ---- Agent File Check Pro (optional, paid once): Sync agent files + Copy report as Markdown ----
 const AFC_PRO_PRODUCT_ID = "dWjDMCG9GG-iupbyE462xw==";
@@ -61,6 +62,7 @@ class ProModal extends obsidian.Modal {
     const c = this.contentEl;
     c.empty();
     c.createEl("h3", { text: "Agent File Check Pro" });
+    if (this.plugin.freeFixesLeft() === 0) c.createEl("p", { text: "You have used your " + AFC_FREE_FIXES + " free fixes. A license key unlocks unlimited fixes." });
     c.createEl("p", { text: "Pro updates @imports for you when you rename or move files or folders, fixes broken imports after moves outside Obsidian (preview first), and adds Sync agent files (one AGENTS.md as the source; CLAUDE.md and GEMINI.md are created or fixed to import it, with a preview first) and Copy report as Markdown, plus a Vault Kit of ready agent files for Obsidian vaults. The checks stay free." });
     const a = c.createEl("a", { text: "Get a license key (paid once, US$9)", href: AFC_PRO_URL });
     a.setAttr("target", "_blank");
@@ -110,18 +112,18 @@ class SyncModal extends obsidian.Modal {
 }
 
 class FixModal extends obsidian.Modal {
-  constructor(app, plugin, plans) { super(app); this.plugin = plugin; this.plans = plans; }
+  constructor(app, plugin, plans, opts) { super(app); this.plugin = plugin; this.plans = plans; this.opts = opts || {}; }
   onOpen() {
     const c = this.contentEl;
     c.empty();
     c.addClass("afc-modal");
-    c.createEl("h2", { text: "Fix broken imports" });
+    c.createEl("h2", { text: this.opts.title || "Fix broken imports" });
     const n = this.plans.reduce((s, x) => s + x.changes.length, 0);
     if (!n) {
       c.createEl("p", { text: "Nothing to fix: no broken @import has a file with the same name elsewhere in the vault. Run Check all agent instruction files to see what is left." });
       return;
     }
-    c.createEl("p", { text: n + (n === 1 ? " import" : " imports") + " point to a file that is gone, and a file with the same name exists elsewhere in the vault. Check each new path, then apply. Only the import paths change; imports with no clear match are left alone." });
+    c.createEl("p", { text: this.opts.intro || (n + (n === 1 ? " import" : " imports") + " point to a file that is gone, and a file with the same name exists elsewhere in the vault. Check each new path, then apply. Only the import paths change; imports with no clear match are left alone.") });
     for (const x of this.plans) {
       const box = c.createDiv({ cls: "afc-file" });
       box.createEl("div", { cls: "afc-path", text: x.path });
@@ -131,10 +133,21 @@ class FixModal extends obsidian.Modal {
         row.createSpan({ cls: "afc-text", text: ch.from + "  ->  " + ch.to });
       }
     }
-    const b = c.createEl("button", { text: "Apply " + n + (n === 1 ? " change" : " changes"), cls: "mod-cta" });
+    const left = this.plugin.freeFixesLeft();
+    if (left !== null) {
+      c.createEl("p", { cls: "afc-trial", text: left > 0 ? "Free fixes left: " + left + " of " + AFC_FREE_FIXES + ". Each Apply uses one. Pro makes fixes unlimited." : "Your " + AFC_FREE_FIXES + " free fixes are used. Pro (paid once, US$9) makes fixes unlimited." });
+    }
+    const label = left === 0 ? "Get Pro to apply" : "Apply " + n + (n === 1 ? " change" : " changes");
+    const b = c.createEl("button", { text: label, cls: "mod-cta" });
     b.addEventListener("click", async () => {
-      await this.plugin.writePlans(this.plans);
-      new obsidian.Notice("Fixed " + n + (n === 1 ? " import." : " imports."));
+      if (this.plugin.freeFixesLeft() === 0) { this.close(); new ProModal(this.app, this.plugin).open(); return; }
+      const done = await this.plugin.writePlans(this.plans);
+      if (done) await this.plugin.useFreeFix();
+      const rest = this.plugin.freeFixesLeft();
+      let m = "Fixed " + done + (done === 1 ? " import." : " imports.");
+      if (done < n) m += " " + (n - done) + " skipped because the file changed since the preview; run it again.";
+      if (rest !== null) m += " Free fixes left: " + rest + " of " + AFC_FREE_FIXES + ".";
+      new obsidian.Notice(m, 8000);
       this.close();
     });
   }
@@ -343,7 +356,7 @@ class AgentFileCheck extends obsidian.Plugin {
     });
     this.addCommand({ id: "sync-agent-files", name: "Sync agent files from AGENTS.md (Pro)", callback: () => this.sync() });
     this.addCommand({ id: "copy-report", name: "Copy report as Markdown (Pro)", callback: () => this.copyReport() });
-    this.addCommand({ id: "fix-imports", name: "Fix broken imports (Pro)", callback: () => this.fixImports() });
+    this.addCommand({ id: "fix-imports", name: "Fix broken imports (3 free fixes, then Pro)", callback: () => this.fixImports() });
     this.addSettingTab(new SettingTab(this.app, this));
     this.status = this.addStatusBarItem();
     this.status.addClass("afc-status");
@@ -381,13 +394,22 @@ class AgentFileCheck extends obsidian.Plugin {
       const ok = new Set();
       for (const t of wanted) if (await adapter.exists(t)) ok.add(t);
       const plan = planImportRewrites(text, p, pairs, (t) => ok.has(t));
-      if (plan.changes.length) plans.push({ path: p, text: plan.text, changes: plan.changes });
+      if (plan.changes.length) plans.push({ path: p, orig: text, text: plan.text, changes: plan.changes });
     }
     if (!plans.length) return;
     const n = plans.reduce((s, x) => s + x.changes.length, 0);
     const files = plans.map((x) => x.path).join(", ");
     if (!this.settings.pro) {
-      new obsidian.Notice("That move left " + n + (n === 1 ? " @import" : " @imports") + " pointing to the old path in " + files + ". Obsidian does not update @imports. Run Check all agent instruction files to see them (Agent File Check Pro can update them for you).", 12000);
+      const frag = document.createDocumentFragment();
+      frag.appendChild(document.createTextNode("That move left " + n + (n === 1 ? " @import" : " @imports") + " pointing to the old path in " + files + ". Obsidian does not update @imports. "));
+      const btn = document.createElement("button");
+      btn.textContent = "Review fix";
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        new FixModal(this.app, this, plans, { title: "Update @imports after move", intro: "The move you just made left these @imports pointing to the old path. Check each new path, then apply. Only the import paths change." }).open();
+      });
+      frag.appendChild(btn);
+      new obsidian.Notice(frag, 15000);
       return;
     }
     for (const x of plans) {
@@ -552,22 +574,44 @@ class AgentFileCheck extends obsidian.Plugin {
       const gone = new Set();
       for (const t of missing) if (!(await adapter.exists(t))) gone.add(t);
       const plan = planFixes(text, p, files, (t) => !gone.has(t));
-      if (plan.changes.length) plans.push({ path: p, text: plan.text, changes: plan.changes });
+      if (plan.changes.length) plans.push({ path: p, orig: text, text: plan.text, changes: plan.changes });
     }
     return plans;
   }
 
+  // Writes each plan only if the file still holds the text the preview was made from. Returns the number of imports changed.
   async writePlans(plans) {
+    const adapter = this.app.vault.adapter;
+    let done = 0;
     for (const x of plans) {
+      if (typeof x.orig === "string") {
+        let now;
+        try { now = await adapter.read(x.path); } catch (e) { continue; }
+        if (now !== x.orig) continue;
+      }
       const f = this.app.vault.getAbstractFileByPath(x.path);
       if (f instanceof obsidian.TFile) await this.app.vault.modify(f, x.text);
-      else await this.app.vault.adapter.write(x.path, x.text);
+      else await adapter.write(x.path, x.text);
+      done += x.changes.length;
     }
     this.updateStatus();
+    return done;
   }
 
+  // null = Pro (unlimited); otherwise the number of free fixes left.
+  freeFixesLeft() {
+    if (this.settings.pro) return null;
+    return Math.max(0, AFC_FREE_FIXES - (Number(this.settings.freeFixesUsed) || 0));
+  }
+
+  async useFreeFix() {
+    if (this.settings.pro) return;
+    this.settings.freeFixesUsed = (Number(this.settings.freeFixesUsed) || 0) + 1;
+    await this.saveData(this.settings);
+  }
+
+  // The preview is free for everyone; Apply uses a free fix or asks for Pro.
   async fixImports() {
-    if (!this.settings.pro) { new ProModal(this.app, this).open(); return; }
     new FixModal(this.app, this, await this.planFixAll()).open();
   }
 
@@ -612,7 +656,7 @@ class ResultModal extends obsidian.Modal {
     const bar = el.createDiv({ cls: "afc-pro-bar" });
     const tag = this.plugin.settings.pro ? "" : " (Pro)";
     bar.createEl("button", { text: "Copy report as Markdown" + tag }).addEventListener("click", () => this.plugin.copyReport(this.results));
-    bar.createEl("button", { text: "Fix broken imports" + tag }).addEventListener("click", () => { this.close(); this.plugin.fixImports(); });
+    bar.createEl("button", { text: "Fix broken imports" + (this.plugin.settings.pro ? "" : this.plugin.freeFixesLeft() > 0 ? " (free preview)" : " (Pro)") }).addEventListener("click", () => { this.close(); this.plugin.fixImports(); });
     bar.createEl("button", { text: "Sync agent files" + tag }).addEventListener("click", () => { this.close(); this.plugin.sync(); });
   }
 
@@ -659,13 +703,13 @@ class SettingTab extends obsidian.PluginSettingTab {
       }));
     new obsidian.Setting(el)
       .setName("Watch renames and moves")
-      .setDesc("Obsidian does not update @imports when you rename or move a file or folder. When a move leaves @imports pointing to the old path, show a notice (free) or update them for you (Pro).")
+      .setDesc("Obsidian does not update @imports when you rename or move a file or folder. When a move leaves @imports pointing to the old path, show a notice with a Review fix button (3 free fixes, then Pro) or update them for you at once (Pro).")
       .addToggle((t) => t.setValue(this.plugin.settings.watchRenames).onChange(async (v) => {
         this.plugin.settings.watchRenames = v;
         await this.plugin.saveSettings();
       }));
     el.createEl("h3", { text: "Agent File Check Pro (optional, paid once)" });
-    el.createEl("p", { text: "All checks are free. Pro updates @imports when you rename or move files, fixes broken imports, adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
+    el.createEl("p", { text: "All checks are free, and you can try the import fixes 3 times for free. Pro updates @imports when you rename or move files, fixes broken imports, adds Sync agent files and Copy report as Markdown, plus a Vault Kit of ready agent files. The key is checked once with Gumroad's license service when you press Verify; nothing else is sent." });
     const st = new obsidian.Setting(el).setName("License key").setDesc(this.plugin.settings.pro ? "Pro is on." : "Not verified yet.");
     let val = this.plugin.settings.licenseKey || "";
     st.addText((t) => t.setPlaceholder("License key").setValue(val).onChange((v) => { val = v; }));
@@ -682,4 +726,4 @@ class SettingTab extends obsidian.PluginSettingTab {
 }
 
 module.exports = AgentFileCheck;
-module.exports._test = { planFixes: planFixes, bestMatch: bestMatch, planImportRewrites: planImportRewrites, mapPath: mapPath, relPath: relPath, scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };
+module.exports._test = { FixModal: FixModal, planFixes: planFixes, bestMatch: bestMatch, planImportRewrites: planImportRewrites, mapPath: mapPath, relPath: relPath, scan: scan, resolveInVault: resolveInVault, looksLikeFile: looksLikeFile, checkCursor: checkCursor, syncAction: syncAction, reportMarkdown: reportMarkdown };

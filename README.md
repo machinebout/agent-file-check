@@ -37,7 +37,7 @@ The rules follow the official Claude Code memory documentation (https://code.cla
 - **Watch renames and moves**: on by default. Turn off to skip the rename notice (and, with Pro, the automatic update).
 
 ## Pro (optional, paid)
-All checks above are free and stay free. **Agent File Check Pro** (US$9, paid once, [get a key](https://machinebout.gumroad.com/l/agent-file-check-pro)) adds:
+All checks above are free and stay free. **Agent File Check Pro** (US$9, paid once, [get a key](https://machinebout.gumroad.com/l/agent-file-check-pro)) adds the features below. You can try the import fixes (Fix broken imports, and the Review fix button on the rename notice) **3 times for free**, with a full preview each time, before deciding.
 - **Update @imports on rename**: rename or move a file or folder inside Obsidian and every CLAUDE.md, AGENTS.md and GEMINI.md import that pointed to it is rewritten to the new path (relative paths, `./` style and escaped spaces kept). Imports that were already broken, and files that moved together with their imports, are left alone. A notice lists each change.
 - **Fix broken imports**: for renames done outside Obsidian (git mv, a terminal, or the agent itself). For every @import whose file is gone, Pro looks for a file with the same name elsewhere in the vault; when there is one clear match it proposes the new path. You see every change in a preview and nothing is written until you press Apply.
 - **Sync agent files from AGENTS.md**: keep one AGENTS.md as the source. For every folder with an AGENTS.md, Pro shows a preview, then creates or fixes CLAUDE.md and GEMINI.md so they import it (`@AGENTS.md`). Existing text is never removed; the import line is added at the top.
